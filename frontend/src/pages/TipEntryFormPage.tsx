@@ -347,7 +347,8 @@ export default function TipEntryFormPage() {
         <Button variant="contained" size="large" onClick={handleSubmit} disabled={saving || !buildInput()}>
           {saving ? 'Saving...' : isEdit ? 'Save Changes' : 'Save Tip Entry'}
         </Button>
-        {isEdit && <Button size="large" onClick={() => navigate(`/${slug}/tips/${id}`)}>Cancel</Button>}
+        {/* Shift leads have no Tips list to go back to; this form is their home page. */}
+        {(isEdit || !isShiftLead) && <Button size="large" onClick={() => navigate(`/${slug}/tips${isEdit ? `/${id}` : ''}`)}>Cancel</Button>}
       </Stack>
     </Box>
   );

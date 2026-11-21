@@ -16,7 +16,8 @@ export const useSaveCashCount = () => {
   return useMutation({
     mutationFn: ({ id, entryDate, poolName, ...data }: CashCountInput & { id?: string; entryDate: string; poolName: string }) =>
       id ? put<CashCount>(`/cash-counts/${id}`, data) : post<CashCount>('/cash-counts', { entryDate, poolName, ...data }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['cashCounts'] }),
+    // Not returned, so the dialog closes once the save lands instead of also waiting for the list reload.
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ['cashCounts'] }); },
   });
 };
 
