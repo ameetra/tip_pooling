@@ -427,3 +427,30 @@
 
 **Prevention:**
 - Repeat of Bug #13: when a service throws a new error code, add its case to the error handler in the same change.
+
+---
+
+### 🟡 Bug #16: Edit Tip Entry Save stayed disabled after visiting New Tip Entry for the same date
+**Date Found:** 2026-11-21
+**Severity:** High (a manager couldn't correct a draft's role assignment)
+**Status:** ✅ RESOLVED
+**Found By:** Production (Pieces manager; reproduced by owner)
+
+**Symptoms:**
+- Edit screen showed the yellow "An entry already exists for this date" banner and Save Changes / Preview stayed grayed out.
+- Repro: open New Tip Entry, pick the date of an existing draft (banner appears), leave via the nav, then Edit that draft.
+
+**Root Cause:**
+- The edit form disables the existing-pools query (`useTipPools(date, !isEdit)`), but a disabled React Query still returns cached data. The New Tip Entry visit cached that date's pools, which include the entry being edited, so the form treated the edit as a second pool and required an Event name.
+
+**Fix:**
+- Edit mode ignores the pools data outright.
+
+**Files Modified:**
+- `frontend/src/pages/TipEntryFormPage.tsx`
+
+**Test Added:**
+- None (no frontend test setup); verified live on the demo venue with the repro above.
+
+**Prevention:**
+- `enabled: false` doesn't hide cached data: gate the result, not just the fetch, when a query must not apply.

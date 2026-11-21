@@ -72,7 +72,9 @@ export default function TipEntryFormPage() {
   const [entryDate, setEntryDate] = useState(today);
   const [poolName, setPoolName] = useState('');
   const [showPoolName, setShowPoolName] = useState(false);
-  const { data: pools = [] } = useTipPools(entryDate, !isEdit);
+  const { data: datePools = [] } = useTipPools(entryDate, !isEdit);
+  // A disabled query still returns cached data (e.g. from New Tip Entry on this date), which includes this very entry.
+  const pools = isEdit ? [] : datePools;
   const hasRegularPool = pools.some((p) => !p.poolName);
   const [cashInRegister, setCashInRegister] = useState('');
   const [cashSales, setCashSales] = useState('');
