@@ -24,6 +24,8 @@ export const handler = async (event: any, context: any) => {
   const httpHandler = await init;
   // Scheduled ping keeps one instance warm; init above already did the slow work.
   if (event.warmup) return { warm: true };
+  // 7 AM Central schedule (EventBridge Scheduler); only emails the fixed REPORT_EMAIL, so no admin secret needed.
+  if (event.dailyReport) return require('./services/report.service').runDailyReport();
   const ADMIN_SECRET = process.env.LAMBDA_ADMIN_SECRET;
   // Handle admin actions invoked directly (not via API Gateway)
   // Require a secret to prevent unauthorized invocations
@@ -54,6 +56,7 @@ export const handler = async (event: any, context: any) => {
     }
     if (event.action === 'dbStats') return runDbStats(event.host);
     if (event.action === 'tipDataCheck') return runTipDataCheck();
+    if (event.action === 'dailyReport') return require('./services/report.service').runDailyReport({ date: event.date, dryRun: event.dryRun });
     if (event.action === 'setTipJar' && event.tenantSlug && typeof event.enabled === 'boolean') return runSetTipJar(event.tenantSlug, event.enabled);
   }
   return httpHandler(event, context);
