@@ -148,3 +148,29 @@ resource "aws_iam_role_policy" "lambda_xray" {
     ]
   })
 }
+
+# Daily health report reads its own API access log and Lambda log with Logs Insights.
+resource "aws_iam_role_policy" "lambda_report_logs" {
+  name = "${var.name_prefix}-lambda-report-logs-policy"
+  role = aws_iam_role.lambda_execution.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect = "Allow"
+        Action = ["logs:StartQuery", "logs:StopQuery"]
+        Resource = [
+          "arn:aws:logs:*:*:log-group:/aws/apigateway/${var.name_prefix}-api-access:*",
+          "arn:aws:logs:*:*:log-group:/aws/lambda/${var.name_prefix}-api:*"
+        ]
+      },
+      {
+        # GetQueryResults has no resource-level permissions.
+        Effect   = "Allow"
+        Action   = ["logs:GetQueryResults"]
+        Resource = "*"
+      }
+    ]
+  })
+}
