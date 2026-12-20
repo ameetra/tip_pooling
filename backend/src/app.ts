@@ -6,6 +6,7 @@ import rateLimit from 'express-rate-limit';
 import { tenantContext } from './middleware/tenant-context';
 import { verifyJWT, requireRole } from './middleware/auth';
 import { errorHandler } from './middleware/error-handler';
+import { logFailedWrites } from './middleware/write-failure-log';
 import { SHIFT_LEAD_ROLES } from './validation/user.schema';
 import authRoutes from './routes/auth.routes';
 import tenantRoutes from './routes/tenant.routes';
@@ -47,6 +48,7 @@ export function createApp() {
   app.use(express.json({ limit: '1mb' }));
   app.use(cookieParser());
   app.use(tenantContext);
+  app.use(logFailedWrites);
 
   // Health check (public)
   app.get('/health', (_req, res) => {
