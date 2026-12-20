@@ -7,7 +7,7 @@ const FROM_NAME = process.env.FROM_NAME || 'Gratify';
 const APP_URL = process.env.APP_URL || 'https://usegratify.com';
 
 // Escape user-controlled values before interpolating into email HTML (employee/venue names, etc.)
-const esc = (s: unknown) =>
+export const esc = (s: unknown) =>
   String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
 
 export interface TipEmailData {
@@ -35,13 +35,14 @@ export async function sendTipEmail(data: TipEmailData): Promise<void> {
   const loginUrl = `${APP_URL}${loginPath}?email=${encodeURIComponent(data.employeeEmail)}`;
   const body = buildEmailBody(data, loginUrl);
 
+  await sendHtmlEmail(data.employeeEmail, subject, body, buildPlainText(data, loginUrl));
+}
+
+export async function sendHtmlEmail(to: string, subject: string, html: string, text: string): Promise<void> {
   await ses.send(new SendEmailCommand({
     Source: `${FROM_NAME} <${FROM_EMAIL}>`,
-    Destination: { ToAddresses: [data.employeeEmail] },
-    Message: {
-      Subject: { Data: subject },
-      Body: { Html: { Data: body }, Text: { Data: buildPlainText(data, loginUrl) } },
-    },
+    Destination: { ToAddresses: [to] },
+    Message: { Subject: { Data: subject }, Body: { Html: { Data: html }, Text: { Data: text } } },
   }));
 }
 

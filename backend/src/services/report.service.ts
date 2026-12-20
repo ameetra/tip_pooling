@@ -1,4 +1,5 @@
 import prisma from '../database/client';
+import { esc, sendHtmlEmail } from './email.service';
 
 // Daily health report (spec: docs/superpowers/specs/2026-12-20-daily-health-report-design.md).
 const REPORT_TZ = 'America/Chicago';
@@ -103,4 +104,175 @@ export function venueFlags(v: VenueActivity): string[] {
     for (const r of e.failedRecipients) flags.push(`${label}: email to ${r.name} failed${r.error ? ` (${r.error})` : ''}`);
   }
   return flags;
+}
+
+// ---- System health (from CloudWatch Logs) ----
+
+export type LogQuery = (logGroup: string, query: string, start: Date, end: Date) => Promise<Record<string, string>[]>;
+
+export interface FailedWrite {
+  time: Date;
+  method: string;
+  path: string;
+  status: number;
+  code: string;
+  venue: string | null;
+  userEmail: string | null;
+}
+
+export interface SystemHealth {
+  requests: number;
+  scannerNoise: number;
+  serverErrors: number;
+  p50: number;
+  p95: number;
+  lambdaErrors: number;
+  coldStarts: number;
+  failedWrites: FailedWrite[];
+}
+
+const ACCESS_LOG = '/aws/apigateway/tip-pooling-dev-api-access';
+const LAMBDA_LOG = '/aws/lambda/tip-pooling-dev-api';
+const ACCESS_QUERY = String.raw`parse @message /"path":"(?<path>[^"]*)".*"status":"(?<status>\d+)","latencyMs":"(?<latencyMs>\d+)"/
+| fields path, status, latencyMs | limit 10000`;
+const LAMBDA_QUERY = String.raw`filter @type = "REPORT" or @message like /\tERROR\t|Task timed out|WRITE_FAILED/
+| fields @timestamp, @message, @initDuration as initDuration | limit 10000`;
+
+const insightsQuery: LogQuery = async (logGroupName, queryString, start, end) => {
+  const { CloudWatchLogsClient, StartQueryCommand, GetQueryResultsCommand } = await import('@aws-sdk/client-cloudwatch-logs');
+  const logs = new CloudWatchLogsClient({});
+  const { queryId } = await logs.send(new StartQueryCommand({
+    logGroupName, queryString, startTime: Math.floor(start.getTime() / 1000), endTime: Math.floor(end.getTime() / 1000),
+  }));
+  for (let i = 0; i < 60; i++) {
+    await new Promise((r) => setTimeout(r, 1000));
+    const res = await logs.send(new GetQueryResultsCommand({ queryId }));
+    if (res.status === 'Complete') {
+      return (res.results ?? []).map((row) => Object.fromEntries(row.map((c) => [c.field!, c.value ?? ''])));
+    }
+    if (res.status !== 'Running' && res.status !== 'Scheduled') throw new Error(`Logs query ${res.status}`);
+  }
+  throw new Error(`Logs query timed out (${logGroupName})`);
+};
+
+// UTC instant of local midnight starting `date` in `timeZone`.
+function midnightIn(date: string, timeZone: string) {
+  const guess = Date.parse(date);
+  const local = Date.parse(`${new Date(guess).toLocaleString('en-US', { timeZone, hourCycle: 'h23' })} UTC`);
+  return new Date(guess - (local - guess));
+}
+
+const percentile = (sorted: number[], p: number) => (sorted.length ? sorted[Math.ceil(p * sorted.length) - 1] : 0);
+
+export async function gatherSystemHealth(date: string, query: LogQuery = insightsQuery): Promise<SystemHealth> {
+  const start = midnightIn(date, REPORT_TZ);
+  const end = midnightIn(new Date(Date.parse(date) + DAY).toISOString().slice(0, 10), REPORT_TZ);
+  const [accessRows, lambdaRows, tenants] = await Promise.all([
+    query(ACCESS_LOG, ACCESS_QUERY, start, end),
+    query(LAMBDA_LOG, LAMBDA_QUERY, start, end),
+    prisma.tenant.findMany({ select: { id: true, slug: true, name: true } }),
+  ]);
+
+  // Bots probe made-up paths (e.g. /dev/api/config); our own routes all live under /dev/api/v1/.
+  const isScanner = (r: Record<string, string>) => r.status === '404' && !r.path.startsWith('/dev/api/v1/');
+  const real = accessRows.filter((r) => !isScanner(r));
+  const latencies = real.map((r) => Number(r.latencyMs)).sort((a, b) => a - b);
+
+  const venueName = (tenantId: string | null, slug: string | null) =>
+    tenants.find((t) => (tenantId ? t.id === tenantId : t.slug === slug))?.name ?? slug ?? null;
+  const failedWrites = lambdaRows
+    .filter((r) => r['@message'].includes('WRITE_FAILED'))
+    .map((r) => ({ at: r['@timestamp'], log: JSON.parse(r['@message'].slice(r['@message'].indexOf('{'))) }))
+    .filter(({ log }) => log.status !== 401) // expired sessions and mistyped passwords, not lost saves
+    .map(({ at, log }) => ({
+      time: new Date(`${at.replace(' ', 'T')}Z`),
+      method: log.method, path: log.path, status: log.status, code: log.code ?? '',
+      venue: venueName(log.tenantId, log.venue), userEmail: log.userEmail,
+    }));
+
+  return {
+    requests: real.length,
+    scannerNoise: accessRows.length - real.length,
+    serverErrors: real.filter((r) => Number(r.status) >= 500).length,
+    p50: percentile(latencies, 0.5),
+    p95: percentile(latencies, 0.95),
+    lambdaErrors: lambdaRows.filter((r) => !r['@message'].includes('WRITE_FAILED') && /\tERROR\t|Task timed out/.test(r['@message'])).length,
+    coldStarts: lambdaRows.filter((r) => r.initDuration).length,
+    failedWrites,
+  };
+}
+
+// ---- Rendering + sending ----
+
+const shortDate = (date: string) =>
+  new Date(`${date}T12:00:00Z`).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
+const longDate = (date: string) =>
+  `${new Date(`${date}T12:00:00Z`).toLocaleDateString('en-US', { weekday: 'short', timeZone: 'UTC' })} ${shortDate(date)}`;
+const clock = (d: Date, timeZone: string) => d.toLocaleTimeString('en-US', { timeZone, hour: 'numeric', minute: '2-digit' });
+const money = (n: number) => `$${n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+function entryLine(e: EntrySummary, timezone: string) {
+  const pool = e.poolName || 'Regular pool';
+  if (e.status === 'DELETED') {
+    return `${shortDate(e.entryDate)} · ${pool} · Deleted${e.deleteReason ? ` (${e.deleteReason}${e.deleteNote ? `: "${e.deleteNote}"` : ''})` : ''}`;
+  }
+  const state = e.status === 'DRAFT' ? 'Draft, not published'
+    : `Published ${e.publishedAt ? clock(e.publishedAt, timezone) : ''} · ${e.emailsSent ?? 0} emails sent${e.emailsFailed ? `, ${e.emailsFailed} failed` : ''}`;
+  return `${shortDate(e.entryDate)} · ${pool} · ${state} · ${plural(e.employees, 'employee')} · ${money(e.tipPool)}`;
+}
+
+function failedWriteLine(f: FailedWrite) {
+  return `${clock(f.time, REPORT_TZ)} ${f.method} ${f.path} → ${f.status} ${f.code} (${f.venue ?? 'unknown venue'}${f.userEmail ? `, ${f.userEmail}` : ''})`;
+}
+
+export function renderReport(date: string, venues: VenueActivity[], health: SystemHealth | { error: string }) {
+  const attention = venues.flatMap(venueFlags);
+  if ('error' in health) {
+    attention.push(`System health unavailable: ${health.error}`);
+  } else {
+    attention.push(...health.failedWrites.map((f) => `Failed save: ${failedWriteLine(f)}`));
+    if (health.serverErrors) attention.push(`${plural(health.serverErrors, 'server error')} (5xx)`);
+    if (health.lambdaErrors) attention.push(`${plural(health.lambdaErrors, 'Lambda error')} in logs`);
+  }
+  const n = attention.length;
+  const subject = `Gratify daily report — ${longDate(date)} — ${n ? `${n} ${n === 1 ? 'item needs' : 'items need'} attention` : 'All clear'}`;
+
+  const sections: { title: string; lines: string[] }[] = [
+    { title: 'Attention needed', lines: n ? attention : ['All clear'] },
+    ...venues.map((v) => ({
+      title: v.name,
+      lines: [
+        ...(v.entriesForDate.length ? v.entriesForDate.map((e) => entryLine(e, v.timezone)) : [`No entry for ${shortDate(date)}`]),
+        ...v.otherActivity.map((e) => `Also: ${entryLine(e, v.timezone)}`),
+      ],
+    })),
+    {
+      title: 'System',
+      lines: 'error' in health ? [`System health unavailable: ${health.error}`] : [
+        `${health.requests.toLocaleString('en-US')} requests · ${plural(health.serverErrors, 'server error')} · p50 ${health.p50}ms / p95 ${health.p95}ms · ${plural(health.coldStarts, 'cold start')} · ${plural(health.lambdaErrors, 'Lambda error')}`,
+        ...health.failedWrites.map((f) => `Failed save: ${failedWriteLine(f)}`),
+        `Scanner noise: ${health.scannerNoise} bot 404s (ignored)`,
+      ],
+    },
+  ];
+
+  const text = [subject, '', ...sections.flatMap((s) => [s.title.toUpperCase(), ...s.lines.map((l) => ` • ${l}`), ''])].join('\n');
+  const html = `<!DOCTYPE html><html><body style="font-family: Arial, sans-serif; max-width: 680px; margin: 0 auto; padding: 16px; color: #333;">
+<h2 style="margin: 0 0 12px;">${esc(subject)}</h2>
+${sections.map((s, i) => `<h3 style="margin: 18px 0 6px; ${i === 0 && n ? 'color: #b00020;' : ''}">${esc(s.title)}</h3>
+<ul style="margin: 0; padding-left: 20px; font-size: 14px; line-height: 1.5;">${s.lines.map((l) => `<li>${esc(l)}</li>`).join('')}</ul>`).join('\n')}
+</body></html>`;
+  return { subject, html, text, flags: n };
+}
+
+export async function runDailyReport(opts: { date?: string; dryRun?: boolean; query?: LogQuery } = {}) {
+  const to = process.env.REPORT_EMAIL;
+  if (!opts.dryRun && !to) throw new Error('REPORT_EMAIL is not set');
+  const date = opts.date ?? reportDate();
+  const venues = await gatherVenueActivity(date);
+  const health = await gatherSystemHealth(date, opts.query).catch((e: Error) => ({ error: e.message }));
+  const { subject, html, text, flags } = renderReport(date, venues, health);
+  if (opts.dryRun) return { date, flags, sent: false, subject, html };
+  await sendHtmlEmail(to!, subject, html, text);
+  return { date, flags, sent: true, subject };
 }
