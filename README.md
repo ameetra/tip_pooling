@@ -124,6 +124,7 @@ Admin actions run inside the Lambda/VPC to reach the private RDS and are gated b
 - `migrate` — apply additive schema migrations
 - `seed` — seed the demo tenant (needs `SUPPORT_PASSWORD`, `DEMO_ADMIN_PASSWORD`, `DEMO_MANAGER_PASSWORD` in the Lambda env)
 - `provision` — create a venue + its admin(s): `{"action":"provision","secret":"…","venues":[{"slug","name","logoUrl","admins":[{"email","password"}]}]}`
+- `dailyReport` — build the daily health report (per-venue entries, publishes and tip emails; API errors, failed saves, latency) and email it to `REPORT_EMAIL`. Optional `date` (YYYY-MM-DD, default yesterday in US Central) and `dryRun` (return the HTML instead of sending): `bash backend/scripts/admin-invoke.sh dailyReport date=2026-12-19 dryRun=true`. An EventBridge Scheduler schedule sends it every day at 7 AM US Central.
 
 ## API Endpoints
 

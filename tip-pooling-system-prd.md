@@ -433,6 +433,19 @@ A venue can run a special event alongside its regular shift, with a smaller crew
 - [ ] Hours checked across a person's pools - *The 24-hour limit applies per pool*
 - [ ] Total Shift Hours checked on an event at per-person-split venues - *It fills in the day's default, and the person changes it by hand*
 
+### 3.13 Daily Health Report *(built 2026-12-20; requested after a venue admin reported a published entry that never saved)*
+
+Each morning the owner gets one email covering the previous day, so lost saves and missing tip emails are caught the next day instead of when staff ask.
+
+- [x] Sent every day at 7 AM US Central, even when nothing is wrong (a missing email means the report itself broke)
+- [x] **Attention needed** at the top: an entry saved but not published, a published entry where emails sent ≠ employees on it, any failed email (with the person's name), a publish with no email record, failed saves/publishes/deletes, server errors
+- [x] Per venue: each pool for the day (draft / published / deleted, employees, emails sent and failed, total pool), plus entries for other dates published or deleted that day (with the delete reason). Days are the venue's own calendar day
+- [x] System: requests, server errors, typical and slow response times, cold starts; bot scans shown as one ignored count
+- [x] Every failed write is logged with venue, user and error code, so a failed save shows whether it was rejected (user error), failed on the server (bug) or never reached the server (browser/connection)
+- [x] Can be previewed or re-run for any past day (`dailyReport` admin action)
+- [ ] Bounce and delivery tracking - *"Sent" means the email service accepted it*
+- [ ] Sending the report to venue admins - *Owner only for now*
+
 ---
 
 ## 4. Non-Functional Requirements
