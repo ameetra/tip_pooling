@@ -21,14 +21,14 @@ const writeFailed = (at: string, fields: Record<string, unknown>) => ({
 const fakeQuery = (accessRows: Record<string, string>[], lambdaRows: Record<string, string>[]): LogQuery =>
   async (group) => (group === ACCESS ? accessRows : lambdaRows);
 
-const health: SystemHealth = { requests: 1204, scannerNoise: 214, serverErrors: 0, p50: 130, p95: 1100, lambdaErrors: 0, coldStarts: 9, failedWrites: [] };
+const health: SystemHealth = { requests: 1204, scannerNoise: 214, serverErrors: 0, p50: 130, p95: 1100, lambdaErrors: 0, coldStarts: 9, failedWrites: [], otherFailedWrites: 0 };
 
 const summary = (over: Partial<EntrySummary>): EntrySummary => ({
   entryDate: D, poolName: '', status: 'PUBLISHED', employees: 3, emailsSent: 3, emailsFailed: 0, failedRecipients: [],
   tipPool: 1240, publishedAt: new Date('2026-12-20T03:42:00Z'), deleteReason: null, deleteNote: null, ...over,
 });
 const venue = (name: string, entries: EntrySummary[], other: EntrySummary[] = []): VenueActivity =>
-  ({ tenantId: name.toLowerCase(), name, timezone: 'America/Chicago', entriesForDate: entries, otherActivity: other });
+  ({ tenantId: name.toLowerCase(), name, timezone: 'America/Chicago', entriesForDate: entries, otherActivity: other, olderDrafts: [] });
 
 describe('gatherSystemHealth', () => {
   it('counts real requests, separates scanner noise, and lists failed writes with venue names', async () => {
@@ -73,6 +73,24 @@ describe('gatherSystemHealth with untrusted log lines', () => {
 
     expect(h.failedWrites).toHaveLength(1);
     expect(h.lambdaErrors).toBe(1);
+  });
+});
+
+describe('gatherSystemHealth: which failed writes need attention', () => {
+  it('flags failed tip entry writes and any server error, and only counts other rejected writes', async () => {
+    const lambda: Record<string, string>[] = [
+      writeFailed('2026-12-20 02:00:00.000', { tenantId: null, userEmail: null, venue: null, status: 400, path: '/api/v1/tips/entries/abc/publish' }),
+      writeFailed('2026-12-20 02:01:00.000', { tenantId: null, userEmail: null, venue: null, status: 500, path: '/api/v1/employees', code: 'INTERNAL_ERROR' }),
+      writeFailed('2026-12-20 02:02:00.000', { tenantId: null, userEmail: null, venue: null, status: 400, path: '/api/v1/cash-counts' }),
+      writeFailed('2026-12-20 02:03:00.000', { tenantId: null, userEmail: null, venue: null, status: 429, path: '/api/v1/auth/magic-link', code: 'RATE_LIMIT_EMAIL' }),
+      writeFailed('2026-12-20 02:04:00.000', { tenantId: null, userEmail: null, venue: null, status: 400, path: '/api/v1/tips/preview' }),
+    ];
+
+    const h = await gatherSystemHealth(D, fakeQuery([], lambda));
+
+    expect(h.failedWrites.map((f) => f.path)).toEqual(['/api/v1/tips/entries/abc/publish', '/api/v1/employees']);
+    expect(h.otherFailedWrites).toBe(3);
+    expect(renderReport(D, [], h).text).toContain('3 other rejected writes');
   });
 });
 
@@ -123,6 +141,14 @@ describe('runDailyReport', () => {
     expect(r).toMatchObject({ date: D, sent: false });
     expect(r.html).toContain('System health unavailable: Logs Insights down');
     expect(mockSend).not.toHaveBeenCalled();
+  });
+
+  it('gives up on slow system health in time and still reports', async () => {
+    const hangingQuery: LogQuery = () => new Promise(() => {});
+
+    const r = await runDailyReport({ date: D, dryRun: true, query: hangingQuery, healthTimeoutMs: 50 });
+
+    expect(r.html).toContain('System health unavailable: timed out');
   });
 
   it('refuses to run without a recipient', async () => {

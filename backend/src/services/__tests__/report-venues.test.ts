@@ -127,4 +127,17 @@ describe('gatherVenueActivity + venueFlags', () => {
     expect(f.otherActivity).toEqual([expect.objectContaining({ status: 'DELETED', deleteReason: 'WRONG_HOURS', deleteNote: 'Ann left early' })]);
     expect(venueFlags(f)).toEqual([]);
   });
+
+  it('flags a draft for an earlier date that is still unpublished, within a week', async () => {
+    await tenant('g', 'Golf Grill', 'America/Chicago');
+    const ann = await employee('g', 'Ann');
+    await entry('g', '2026-12-17', [[ann.id, 10]]); // entered late, never published
+    await entry('g', '2026-12-05', [[ann.id, 10]]); // older than a week: ignored
+    await entry('g', '2026-12-16', [[ann.id, 10]], { isDeleted: true, deletedAt: new Date('2026-12-17T20:00:00Z') });
+
+    const g = venue(await gatherVenueActivity(D), 'g');
+
+    expect(g.olderDrafts.map((e) => e.entryDate)).toEqual(['2026-12-17']);
+    expect(venueFlags(g)).toEqual([expect.stringMatching(/Golf Grill: 2026-12-17 entry saved but not published/)]);
+  });
 });

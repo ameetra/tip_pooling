@@ -29,16 +29,25 @@ export interface VenueActivity {
   timezone: string;
   entriesForDate: EntrySummary[];
   otherActivity: EntrySummary[];
+  olderDrafts: EntrySummary[]; // unpublished drafts for the week before D (e.g. entered late, never published)
 }
+
+const DRAFT_LOOKBACK_DAYS = 7;
 
 export async function gatherVenueActivity(date: string): Promise<VenueActivity[]> {
   const start = Date.parse(date);
   // A day of slack on each side covers any venue's UTC offset; the exact venue-day cut is made per venue below.
   const window = { gte: new Date(start - DAY), lt: new Date(start + 2 * DAY) };
+  const weekAgo = new Date(start - DRAFT_LOOKBACK_DAYS * DAY).toISOString().slice(0, 10);
   const [tenants, entries] = await Promise.all([
     prisma.tenant.findMany({ where: { slug: { not: null } }, orderBy: { name: 'asc' }, select: { id: true, name: true, timezone: true } }),
     prisma.tipEntry.findMany({
-      where: { replacedById: null, OR: [{ entryDate: date }, { publishedAt: window }, { deletedAt: window }] },
+      where: { replacedById: null, OR: [
+        { entryDate: date },
+        { publishedAt: window },
+        { deletedAt: window },
+        { entryDate: { gte: weekAgo, lt: date }, publishedAt: null, isDeleted: false },
+      ] },
       include: { tipCalculations: { select: { employeeId: true, finalTips: true } } },
       orderBy: [{ entryDate: 'asc' }, { createdAt: 'asc' }],
     }),
@@ -79,6 +88,9 @@ export async function gatherVenueActivity(date: string): Promise<VenueActivity[]
       otherActivity: mine
         .filter((e) => e.entryDate !== date && (onDay(e.publishedAt) || (e.isDeleted && onDay(e.deletedAt))))
         .map(summarize),
+      olderDrafts: mine
+        .filter((e) => e.entryDate >= weekAgo && e.entryDate < date && !e.publishedAt && !e.isDeleted)
+        .map(summarize),
     };
   });
 }
@@ -89,7 +101,7 @@ export const entryLabel = (e: Pick<EntrySummary, 'entryDate' | 'poolName'>) =>
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
 export function venueFlags(v: VenueActivity): string[] {
-  const flags = v.entriesForDate
+  const flags = [...v.olderDrafts, ...v.entriesForDate]
     .filter((e) => e.status === 'DRAFT')
     .map((e) => `${v.name}: ${entryLabel(e)} entry saved but not published`);
   for (const e of [...v.entriesForDate, ...v.otherActivity].filter((x) => x.status === 'PUBLISHED')) {
@@ -128,23 +140,25 @@ export interface SystemHealth {
   p95: number;
   lambdaErrors: number;
   coldStarts: number;
-  failedWrites: FailedWrite[];
+  failedWrites: FailedWrite[]; // tip entry saves/publishes/edits/deletes, and any server error
+  otherFailedWrites: number; // rejected writes elsewhere (forms, rate limits): counted, not flagged
 }
 
 const ACCESS_LOG = '/aws/apigateway/tip-pooling-dev-api-access';
 const LAMBDA_LOG = '/aws/lambda/tip-pooling-dev-api';
-const ACCESS_QUERY = String.raw`parse @message /"path":"(?<path>[^"]*)".*"status":"(?<status>\d+)","latencyMs":"(?<latencyMs>\d+)"/
-| fields path, status, latencyMs | limit 10000`;
+// Logs Insights discovers the JSON access-log fields itself.
+const ACCESS_QUERY = 'fields path, status, latencyMs | limit 10000';
 const LAMBDA_QUERY = String.raw`filter @type = "REPORT" or @message like /\tERROR\t|Task timed out|WRITE_FAILED/
 | fields @timestamp, @message, @initDuration as initDuration | limit 10000`;
 
 const insightsQuery: LogQuery = async (logGroupName, queryString, start, end) => {
-  const { CloudWatchLogsClient, StartQueryCommand, GetQueryResultsCommand } = await import('@aws-sdk/client-cloudwatch-logs');
+  const { CloudWatchLogsClient, StartQueryCommand, GetQueryResultsCommand, StopQueryCommand } = await import('@aws-sdk/client-cloudwatch-logs');
   const logs = new CloudWatchLogsClient({});
   const { queryId } = await logs.send(new StartQueryCommand({
     logGroupName, queryString, startTime: Math.floor(start.getTime() / 1000), endTime: Math.floor(end.getTime() / 1000),
   }));
-  for (let i = 0; i < 60; i++) {
+  // Lambda times out at 30s; runDailyReport also caps the whole health step.
+  for (let i = 0; i < 18; i++) {
     await new Promise((r) => setTimeout(r, 1000));
     const res = await logs.send(new GetQueryResultsCommand({ queryId }));
     if (res.status === 'Complete') {
@@ -152,6 +166,7 @@ const insightsQuery: LogQuery = async (logGroupName, queryString, start, end) =>
     }
     if (res.status !== 'Running' && res.status !== 'Scheduled') throw new Error(`Logs query ${res.status}`);
   }
+  await logs.send(new StopQueryCommand({ queryId })).catch(() => {});
   throw new Error(`Logs query timed out (${logGroupName})`);
 };
 
@@ -189,7 +204,7 @@ export async function gatherSystemHealth(date: string, query: LogQuery = insight
       return null;
     }
   };
-  const failedWrites = lambdaRows
+  const allFailedWrites = lambdaRows
     .map((r) => ({ at: r['@timestamp'], log: writeFailedLog(r['@message']) }))
     .filter(({ log }) => log && log.status !== 401) // 401s are expired sessions and mistyped passwords, not lost saves
     .map(({ at, log }) => ({
@@ -197,6 +212,8 @@ export async function gatherSystemHealth(date: string, query: LogQuery = insight
       method: log.method, path: log.path, status: log.status, code: log.code ?? '',
       venue: venueName(log.tenantId, log.venue), userEmail: log.userEmail,
     }));
+  const needsAttention = (f: FailedWrite) => f.status >= 500 || f.path.startsWith('/api/v1/tips/entries');
+  const failedWrites = allFailedWrites.filter(needsAttention);
 
   return {
     requests: real.length,
@@ -207,6 +224,7 @@ export async function gatherSystemHealth(date: string, query: LogQuery = insight
     lambdaErrors: lambdaRows.filter((r) => /\tERROR\t|Task timed out/.test(r['@message'])).length,
     coldStarts: lambdaRows.filter((r) => r.initDuration).length,
     failedWrites,
+    otherFailedWrites: allFailedWrites.length - failedWrites.length,
   };
 }
 
@@ -252,6 +270,7 @@ export function renderReport(date: string, venues: VenueActivity[], health: Syst
       lines: [
         ...(v.entriesForDate.length ? v.entriesForDate.map((e) => entryLine(e, v.timezone)) : [`No entry for ${shortDate(date)}`]),
         ...v.otherActivity.map((e) => `Also: ${entryLine(e, v.timezone)}`),
+        ...v.olderDrafts.map((e) => `Still a draft: ${entryLine(e, v.timezone)}`),
       ],
     })),
     {
@@ -259,6 +278,7 @@ export function renderReport(date: string, venues: VenueActivity[], health: Syst
       lines: 'error' in health ? [`System health unavailable: ${health.error}`] : [
         `${health.requests.toLocaleString('en-US')} requests · ${plural(health.serverErrors, 'server error')} · p50 ${health.p50}ms / p95 ${health.p95}ms · ${plural(health.coldStarts, 'cold start')} · ${plural(health.lambdaErrors, 'Lambda error')}`,
         ...health.failedWrites.map((f) => `Failed save: ${failedWriteLine(f)}`),
+        `${plural(health.otherFailedWrites, 'other rejected write')} (forms, rate limits; not tip entries)`,
         `Scanner noise: ${health.scannerNoise} bot 404s (ignored)`,
       ],
     },
@@ -273,12 +293,16 @@ ${sections.map((s, i) => `<h3 style="margin: 18px 0 6px; ${i === 0 && n ? 'color
   return { subject, html, text, flags: n };
 }
 
-export async function runDailyReport(opts: { date?: string; dryRun?: boolean; query?: LogQuery } = {}) {
+export async function runDailyReport(opts: { date?: string; dryRun?: boolean; query?: LogQuery; healthTimeoutMs?: number } = {}) {
   const to = process.env.REPORT_EMAIL;
   if (!opts.dryRun && !to) throw new Error('REPORT_EMAIL is not set');
   const date = opts.date ?? reportDate();
-  const venues = await gatherVenueActivity(date);
-  const health = await gatherSystemHealth(date, opts.query).catch((e: Error) => ({ error: e.message }));
+  // Slow logs must not use up the 30s Lambda timeout, or no report goes out at all.
+  const timeout = new Promise<never>((_, reject) => setTimeout(() => reject(new Error('timed out')), opts.healthTimeoutMs ?? 20_000).unref());
+  const [venues, health] = await Promise.all([
+    gatherVenueActivity(date),
+    Promise.race([gatherSystemHealth(date, opts.query), timeout]).catch((e: Error) => ({ error: e.message })),
+  ]);
   const { subject, html, text, flags } = renderReport(date, venues, health);
   if (opts.dryRun) return { date, flags, sent: false, subject, html };
   await sendHtmlEmail(to!, subject, html, text);
