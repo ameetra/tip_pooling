@@ -180,10 +180,18 @@ export async function gatherSystemHealth(date: string, query: LogQuery = insight
 
   const venueName = (tenantId: string | null, slug: string | null) =>
     tenants.find((t) => (tenantId ? t.id === tenantId : t.slug === slug))?.name ?? slug ?? null;
+  // Log lines can echo user input, so only well-formed lines written by logFailedWrites count.
+  const writeFailedLog = (message: string) => {
+    try {
+      const log = JSON.parse(message.slice(message.indexOf('{')));
+      return log?.type === 'WRITE_FAILED' && typeof log.status === 'number' ? log : null;
+    } catch {
+      return null;
+    }
+  };
   const failedWrites = lambdaRows
-    .filter((r) => r['@message'].includes('WRITE_FAILED'))
-    .map((r) => ({ at: r['@timestamp'], log: JSON.parse(r['@message'].slice(r['@message'].indexOf('{'))) }))
-    .filter(({ log }) => log.status !== 401) // expired sessions and mistyped passwords, not lost saves
+    .map((r) => ({ at: r['@timestamp'], log: writeFailedLog(r['@message']) }))
+    .filter(({ log }) => log && log.status !== 401) // 401s are expired sessions and mistyped passwords, not lost saves
     .map(({ at, log }) => ({
       time: new Date(`${at.replace(' ', 'T')}Z`),
       method: log.method, path: log.path, status: log.status, code: log.code ?? '',
@@ -196,7 +204,7 @@ export async function gatherSystemHealth(date: string, query: LogQuery = insight
     serverErrors: real.filter((r) => Number(r.status) >= 500).length,
     p50: percentile(latencies, 0.5),
     p95: percentile(latencies, 0.95),
-    lambdaErrors: lambdaRows.filter((r) => !r['@message'].includes('WRITE_FAILED') && /\tERROR\t|Task timed out/.test(r['@message'])).length,
+    lambdaErrors: lambdaRows.filter((r) => /\tERROR\t|Task timed out/.test(r['@message'])).length,
     coldStarts: lambdaRows.filter((r) => r.initDuration).length,
     failedWrites,
   };

@@ -61,6 +61,21 @@ describe('gatherSystemHealth', () => {
   });
 });
 
+describe('gatherSystemHealth with untrusted log lines', () => {
+  it('skips lines that mention WRITE_FAILED but are not our structured line', async () => {
+    const lambda: Record<string, string>[] = [
+      { '@timestamp': '2026-12-20 02:00:00.000', '@message': '2026-12-20T02:00:00Z\treq\tERROR\tUnhandled error: WRITE_FAILED {not json' },
+      { '@timestamp': '2026-12-20 02:01:00.000', '@message': '2026-12-20T02:01:00Z\treq\tINFO\t{"type":"OTHER","note":"WRITE_FAILED"}' },
+      writeFailed('2026-12-20 02:14:00.000', { tenantId: null, userEmail: null, venue: null, status: 400 }),
+    ];
+
+    const h = await gatherSystemHealth(D, fakeQuery([], lambda));
+
+    expect(h.failedWrites).toHaveLength(1);
+    expect(h.lambdaErrors).toBe(1);
+  });
+});
+
 describe('renderReport', () => {
   it('says All clear when nothing needs attention', () => {
     const r = renderReport(D, [venue('Pieces', [summary({})]), venue('Antagonist', [])], health);
