@@ -9,12 +9,12 @@ import DeleteIcon from '@mui/icons-material/Delete';
 import AddIcon from '@mui/icons-material/Add';
 import SendIcon from '@mui/icons-material/Send';
 import { useEmployees } from '../api/employees';
-import { useTipPreview, useCreateTipEntry, useTipEntry, useEditTipEntry, usePublishTipEntry, useTipPools } from '../api/tips';
+import { useTipPreview, useCreateTipEntry, useTipEntry, useEditTipEntry, usePublishTipEntry, useTipPools, type PublishResult } from '../api/tips';
 import ConfirmDialog from '../components/ConfirmDialog';
 import { useShiftHoursConfig } from '../api/shift-hours';
 import { useAuth } from '../context/AuthContext';
 import { useTenant } from '../context/TenantContext';
-import type { Employee, EmployeeRole, ShiftHoursDay, TipEntryInput, EmployeeResult } from '../types';
+import type { Employee, EmployeeRole, ShiftHoursDay, TipEntryInput, TipPool, EmployeeResult } from '../types';
 import { isShiftLead as isShiftLeadRole, useRoleLabels } from '../constants/roles';
 import { localDate } from '../utils/dates';
 import { poolTitle } from '../utils/tipEntry';
@@ -31,6 +31,11 @@ interface EmployeeRow {
 }
 
 const today = localDate();
+
+const emailSummary = ({ emailsSent, emailsFailed }: PublishResult) =>
+  `${emailsSent} email(s) sent${emailsFailed ? `, ${emailsFailed} failed` : ''}.`;
+const publishWarning = (people: number, title: string) =>
+  `This will send tip summary emails to all ${people} employee(s) for ${title}. This cannot be undone.`;
 
 // Digits with an optional decimal point and at most 2 decimal places.
 const MONEY = /^\d*\.?\d{0,2}$/;
@@ -86,6 +91,9 @@ export default function TipEntryFormPage() {
   // A shift lead's just-saved entry, summarized here for publishing since they can't open the entry detail page.
   const [saved, setSaved] = useState<{ id: string; entryDate: string; poolName: string; totalPool: number; results: EmployeeResult[]; published?: string } | null>(null);
   const [confirmPublish, setConfirmPublish] = useState(false);
+  // A draft saved earlier, published from the same-date warning: a shift lead who left the summary has no other way back to it.
+  const [draft, setDraft] = useState<TipPool | null>(null);
+  const [draftResult, setDraftResult] = useState<{ title: string; result: PublishResult } | null>(null);
 
   // Fill the form once from the saved draft; later refetches must not wipe the manager's changes.
   const prefilled = useRef(false);
@@ -170,8 +178,19 @@ export default function TipEntryFormPage() {
   const handlePublish = async () => {
     setConfirmPublish(false);
     try {
-      const { emailsSent, emailsFailed } = await publishEntry.mutateAsync(saved!.id);
-      setSaved({ ...saved!, published: `${emailsSent} email(s) sent${emailsFailed ? `, ${emailsFailed} failed` : ''}.` });
+      const result = await publishEntry.mutateAsync(saved!.id);
+      setSaved({ ...saved!, published: emailSummary(result) });
+    } catch (e) { setError((e as Error).message); }
+  };
+
+  const handlePublishDraft = async () => {
+    const { id: draftId, poolName: name } = draft!;
+    setDraft(null);
+    setError('');
+    setDraftResult(null);
+    try {
+      const result = await publishEntry.mutateAsync(draftId);
+      setDraftResult({ title: poolTitle(entryDate, name), result });
     } catch (e) { setError((e as Error).message); }
   };
 
@@ -179,6 +198,7 @@ export default function TipEntryFormPage() {
     const input = buildInput();
     if (!input) return;
     setError('');
+    setDraftResult(null);
     try {
       if (isEdit) {
         const updated = await editEntry.mutateAsync({ id: id!, data: input });
@@ -236,7 +256,7 @@ export default function TipEntryFormPage() {
         <ConfirmDialog
           open={confirmPublish}
           title="Publish & Send Emails"
-          message={`This will send tip summary emails to all ${saved.results.length} employee(s) for ${poolTitle(saved.entryDate, saved.poolName)}. This cannot be undone.`}
+          message={publishWarning(saved.results.length, poolTitle(saved.entryDate, saved.poolName))}
           onConfirm={handlePublish}
           onCancel={() => setConfirmPublish(false)}
           confirmLabel="Publish & Send"
@@ -250,6 +270,11 @@ export default function TipEntryFormPage() {
     <Box>
       <Typography variant="h5" sx={{ mb: 2 }}>{isEdit ? 'Edit Tip Entry' : 'New Tip Entry'}</Typography>
       {error && <Alert severity="error" sx={{ mb: 2 }} onClose={() => setError('')}>{error}</Alert>}
+      {draftResult && (
+        <Alert severity={draftResult.result.emailsFailed ? 'warning' : 'success'} sx={{ mb: 2 }} onClose={() => setDraftResult(null)}>
+          Published {draftResult.title}! {emailSummary(draftResult.result)}
+        </Alert>
+      )}
 
       {pools.length > 0 && (
         <Alert
@@ -260,12 +285,28 @@ export default function TipEntryFormPage() {
         >
           <Typography variant="body2" sx={{ fontWeight: 600 }}>An entry already exists for this date</Typography>
           {pools.map((p) => (
-            <Typography variant="body2" key={p.poolName}>
-              {p.poolName || 'Regular shift'} · ${p.totalTipPool.toFixed(2)} total pool · {p.employees.join(', ')}
-            </Typography>
+            <Box key={p.id} sx={{ mt: 0.5 }}>
+              <Typography variant="body2">
+                {p.poolName || 'Regular shift'} · ${p.totalTipPool.toFixed(2)} total pool · {p.employees.join(', ')} · {p.published ? 'Published' : 'Draft, not published'}
+              </Typography>
+              {!p.published && (
+                <Button size="small" variant="contained" color="success" startIcon={<SendIcon />} sx={{ mt: 0.5 }} disabled={publishEntry.isPending} onClick={() => setDraft(p)}>
+                  Publish & Send Emails
+                </Button>
+              )}
+            </Box>
           ))}
         </Alert>
       )}
+      <ConfirmDialog
+        open={!!draft}
+        title="Publish & Send Emails"
+        message={draft ? publishWarning(draft.employees.length, poolTitle(entryDate, draft.poolName)) : ''}
+        onConfirm={handlePublishDraft}
+        onCancel={() => setDraft(null)}
+        confirmLabel="Publish & Send"
+        confirmColor="success"
+      />
 
       {/* Date + Cash inputs */}
       <Paper sx={{ p: 2, mb: 3 }}>

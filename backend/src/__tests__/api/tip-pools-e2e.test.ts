@@ -54,7 +54,7 @@ describe('E2E: a regular shift plus an event sharing one employee', () => {
     // She saves the normal shift, then the warning lists it when she picks the same date.
     await publish(await save(regular()));
     const pools = await request(app).get(`/api/v1/tips/pools?date=${date}`).set('x-test-role', 'BARISTA');
-    expect(pools.body.data).toEqual([{ poolName: '', totalTipPool: 600, employees: ['Alice', 'Bob', 'Carol'] }]);
+    expect(pools.body.data).toEqual([{ id: expect.any(String), poolName: '', published: true, totalTipPool: 600, employees: ['Alice', 'Bob', 'Carol'] }]);
 
     const blocked = await request(app).post('/api/v1/tips/entries').send({ ...event(), poolName: '' });
     expect(blocked.body.error.code).toBe('DUPLICATE_ENTRY');

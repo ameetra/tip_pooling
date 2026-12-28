@@ -156,21 +156,33 @@ describe('Multiple tip pools on one date', () => {
     const pools = (role = 'SHIFT_LEAD', date = DATE) =>
       request(app).get(`/api/v1/tips/pools?date=${date}`).set('x-test-role', role);
 
-    it('returns name, total and names only, to a shift lead', async () => {
+    it('returns no hours or pay figures to a shift lead', async () => {
       await create();
       const res = await pools();
       expect(res.status).toBe(200);
-      expect(Object.keys(res.body.data[0]).sort()).toEqual(['employees', 'poolName', 'totalTipPool']);
+      expect(Object.keys(res.body.data[0]).sort()).toEqual(['employees', 'id', 'poolName', 'published', 'totalTipPool']);
       expect(JSON.stringify(res.body)).not.toMatch(/hourly|wage|totalPay|finalTips|hours/i);
     });
 
     it('lists the regular pool first with its total and each employee once', async () => {
-      await create({ poolName: 'Private event', employees: [{ employeeId: bobId, role: 'SERVER', hoursWorked: 3 }] });
-      await create({ employees: [{ employeeId: aliceId, role: 'SERVER', hoursWorked: 6 }, { employeeId: bobId, role: 'SERVER', hoursWorked: 6 }] });
+      const event = await create({ poolName: 'Private event', employees: [{ employeeId: bobId, role: 'SERVER', hoursWorked: 3 }] });
+      const regular = await create({ employees: [{ employeeId: aliceId, role: 'SERVER', hoursWorked: 6 }, { employeeId: bobId, role: 'SERVER', hoursWorked: 6 }] });
       expect((await pools()).body.data).toEqual([
-        { poolName: '', totalTipPool: 400, employees: ['Alice', 'Bob'] },
-        { poolName: 'Private event', totalTipPool: 400, employees: ['Bob'] },
+        { id: regular.body.data.id, poolName: '', published: false, totalTipPool: 400, employees: ['Alice', 'Bob'] },
+        { id: event.body.data.id, poolName: 'Private event', published: false, totalTipPool: 400, employees: ['Bob'] },
       ]);
+    });
+
+    // Bug #17: the warning on New Tip Entry is a shift lead's only way back to a draft they saved and left.
+    it('lets a shift lead find a draft again and publish it, once', async () => {
+      await create();
+      await create({ poolName: 'Private event' });
+      const [draft] = (await pools()).body.data;
+      const publish = () => request(app).post(`/api/v1/tips/entries/${draft.id}/publish`).set('x-test-role', 'SHIFT_LEAD');
+
+      expect((await publish()).body.data).toEqual({ emailsSent: 1, emailsFailed: 0 });
+      expect((await pools()).body.data.map((p: any) => [p.poolName, p.published])).toEqual([['', true], ['Private event', false]]);
+      expect((await publish()).body.error.code).toBe('ALREADY_PUBLISHED');
     });
 
     it('leaves out deleted pools and other dates', async () => {

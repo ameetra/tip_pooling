@@ -78,6 +78,7 @@ export const usePublishTipEntry = () => {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (id: string) => post<PublishResult>(`/tips/entries/${id}/publish`),
-    onSuccess: (_data, id) => qc.invalidateQueries({ queryKey: ['tipEntries', id] }),
+    // Also on failure: someone else may have just published it, and the screen should stop offering to.
+    onSettled: () => qc.invalidateQueries({ queryKey: ['tipEntries'] }),
   });
 };

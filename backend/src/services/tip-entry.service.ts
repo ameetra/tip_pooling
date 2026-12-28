@@ -254,7 +254,9 @@ export const tipEntryService = {
       include: { tipCalculations: { select: { employee: { select: { name: true } } } } },
     });
     return entries.map((e) => ({
+      id: e.id,
       poolName: e.poolName,
+      published: !!e.publishedAt,
       totalTipPool: Number((computeCashTips(e.cashInRegister, e.cashSales, e.cashTips) + e.posTips).toFixed(2)),
       employees: [...new Set(e.tipCalculations.map((c) => c.employee.name))].sort(),
     }));

@@ -454,3 +454,37 @@
 
 **Prevention:**
 - `enabled: false` doesn't hide cached data: gate the result, not just the fetch, when a query must not apply.
+
+---
+
+### 🟡 Bug #17: A shift lead who left a saved draft had no way back to publish it
+**Date Found:** 2026-12-28
+**Severity:** High (a venue's tip emails were held up for over a day)
+**Status:** ✅ FIXED, not yet deployed
+**Found By:** Production (Antagonist crew reported a technical error with the 2026-12-26 entry)
+
+**Symptoms:**
+- The entry was saved but never published. An admin later published it normally (5 of 5 emails accepted).
+- Logs: the save returned 201, no publish request followed, and there were no errors. The same connection signed in again 12 seconds later, and once more the next morning, without publishing.
+
+**Root Cause:**
+- For a shift lead, Publish & Send Emails existed only on the summary shown right after saving. Leaving it lost the only route to the draft: New Tip Entry just warned "An entry already exists for this date".
+- Likely trigger (inferred, since clicks aren't logged): the browser's Back button, which shows the sign-in page although the person is still signed in. Reproduced locally; that page's behavior is unchanged.
+
+**Impact:**
+- One known entry (Antagonist, 2026-12-26). No data was lost and no amounts were wrong.
+
+**Fix:**
+- The same-date warning shows whether each entry is published, with Publish & Send Emails on drafts. `GET /tips/pools` now also returns each entry's `id` and `published`.
+- Publishing refreshes all tip entry data, even when it fails, so an entry someone else just published stops offering the button.
+
+**Files Modified:**
+- `backend/src/services/tip-entry.service.ts`, `frontend/src/api/tips.ts`, `frontend/src/pages/TipEntryFormPage.tsx`, `frontend/src/types/index.ts`
+
+**Test Added:**
+- `backend/src/__tests__/api/tip-pools.test.ts` ("lets a shift lead find a draft again and publish it, once"). Frontend has no unit test runner; verified in a local browser: save, Back, sign in again, publish from the warning.
+
+**Commit:** PENDING
+
+**Prevention:**
+- An action offered right after saving also needs a route that survives leaving the page.

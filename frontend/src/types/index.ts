@@ -134,7 +134,9 @@ export interface EmployeeStintEntry {
 }
 
 export interface TipPool {
+  id: string;
   poolName: string;
+  published: boolean;
   totalTipPool: number;
   employees: string[];
 }
