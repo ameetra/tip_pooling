@@ -149,7 +149,7 @@ A cloud-based tip pooling management system that automates the calculation and d
   - [ ] All display dates/times converted to tenant's timezone - *The browser's local time is used*
 - [x] Manager selects date for tip entry
 - [x] System checks if tip entry already exists for selected date
-- [x] The "entry already exists" warning shows whether each entry is published, and a draft can be published from there *(built 2026-12-28, not yet deployed; gives shift leads a way back to a draft they left)*
+- [x] The "entry already exists" warning shows whether each entry is published, and a draft can be published from there *(built 2026-12-28; gives shift leads a way back to a draft they left)*
 - [x] If entry exists, system displays a warning when the date is picked *(built for 3.12: lists what's already entered and offers a separate tip pool; corrections are still made by deleting the entry and entering it again)*
 - [ ] Manager can override warning with explicit confirmation (for correction scenarios) - *Replaced by named tip pools (3.12); the admin-only API override was removed 2026-10-30*
 - [ ] Manager enters starting drawer balance - *Not needed: the float is removed before counting, so the form asks for Cash in Register instead*

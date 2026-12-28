@@ -460,7 +460,7 @@
 ### 🟡 Bug #17: A shift lead who left a saved draft had no way back to publish it
 **Date Found:** 2026-12-28
 **Severity:** High (a venue's tip emails were held up for over a day)
-**Status:** ✅ FIXED, not yet deployed
+**Status:** ✅ RESOLVED (deployed 2026-12-28; verified live on the demo venue)
 **Found By:** Production (Antagonist crew reported a technical error with the 2026-12-26 entry)
 
 **Symptoms:**
