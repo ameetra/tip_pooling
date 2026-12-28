@@ -484,7 +484,7 @@
 **Test Added:**
 - `backend/src/__tests__/api/tip-pools.test.ts` ("lets a shift lead find a draft again and publish it, once"). Frontend has no unit test runner; verified in a local browser: save, Back, sign in again, publish from the warning.
 
-**Commit:** PENDING
+**Commit:** 29a9672 (2026-12-28)
 
 **Prevention:**
 - An action offered right after saving also needs a route that survives leaving the page.
